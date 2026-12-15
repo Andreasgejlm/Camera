@@ -370,6 +370,7 @@ extension CameraMetalView: @preconcurrency AVCaptureVideoDataOutputSampleBufferD
         let currentFrame = captureCurrentFrame(cvImageBuffer)
         let currentFrameWithFiltersApplied = applyingFiltersToCurrentFrame(currentFrame)
         redrawCameraView(currentFrameWithFiltersApplied)
+        if isPresentingFrames { parent.qrCodeOutput.previewDidDrawFrame(cvImageBuffer) }
     }
 }
 private extension CameraMetalView {
@@ -391,6 +392,11 @@ private extension CameraMetalView {
 // MARK: Draw
 extension CameraMetalView: MTKViewDelegate {
     func draw(in view: MTKView) {
+        // With marks on a QR code, the frame and the marks have to reach the
+        // screen together, or the marks are a refresh behind now and then.
+        let isMarkingCode = parent.qrCodeOutput.isMarking
+        if view.presentsWithTransaction != isMarkingCode { view.presentsWithTransaction = isMarkingCode }
+
         guard let commandBuffer = commandQueue.makeCommandBuffer(),
               let ciImage = currentFrame,
               let currentDrawable = view.currentDrawable
@@ -414,7 +420,13 @@ private extension CameraMetalView {
         colorSpace: CGColorSpaceCreateDeviceRGB()
     )}
     func commitBuffer(_ currentDrawable: any CAMetalDrawable, _ commandBuffer: any MTLCommandBuffer) {
-        commandBuffer.present(currentDrawable)
+        guard presentsWithTransaction else {
+            commandBuffer.present(currentDrawable)
+            return commandBuffer.commit()
+        }
+        // The order Apple asks for when a drawable is presented with Core Animation's own changes.
         commandBuffer.commit()
+        commandBuffer.waitUntilScheduled()
+        currentDrawable.present()
     }
 }

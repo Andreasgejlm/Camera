@@ -207,16 +207,18 @@ extension CameraManager {
     /// (0 to 1, in the sensor's landscape orientation). Without a frame yet,
     /// the view is taken to show all of it.
     nonisolated static func focusPoint(for touchPoint: CGPoint, viewSize: CGSize, frameSize: CGSize?) -> CGPoint {
-        var displayedSize = viewSize
-        var origin = CGPoint.zero
-        if let frameSize, frameSize.width > 0, frameSize.height > 0 {
-            let scale = max(viewSize.width / frameSize.width, viewSize.height / frameSize.height)
-            displayedSize = .init(width: frameSize.width * scale, height: frameSize.height * scale)
-            origin = .init(x: (viewSize.width - displayedSize.width) / 2, y: (viewSize.height - displayedSize.height) / 2)
-        }
-
-        let x = (touchPoint.x - origin.x) / displayedSize.width
-        let y = (touchPoint.y - origin.y) / displayedSize.height
+        let displayed = displayedFrameRect(viewSize: viewSize, frameSize: frameSize)
+        let x = (touchPoint.x - displayed.minX) / displayed.width
+        let y = (touchPoint.y - displayed.minY) / displayed.height
         return .init(x: y, y: 1 - x)
+    }
+    /// The whole camera frame in the view's coordinates, the parts that are
+    /// cut off included.
+    nonisolated static func displayedFrameRect(viewSize: CGSize, frameSize: CGSize?) -> CGRect {
+        guard let frameSize, frameSize.width > 0, frameSize.height > 0 else { return .init(origin: .zero, size: viewSize) }
+
+        let scale = max(viewSize.width / frameSize.width, viewSize.height / frameSize.height)
+        let size = CGSize(width: frameSize.width * scale, height: frameSize.height * scale)
+        return .init(x: (viewSize.width - size.width) / 2, y: (viewSize.height - size.height) / 2, width: size.width, height: size.height)
     }
 }

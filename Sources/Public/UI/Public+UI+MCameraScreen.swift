@@ -267,6 +267,13 @@ public extension MCameraScreen {
     func setFocusExposureControlsEnabled(_ isEnabled: Bool) { cameraManager.setFocusExposureControlsEnabled(isEnabled) }
 
     /**
+     Turns reading QR codes in the camera's view on or off. Off by default.
+
+     The preview marks the corners of the code in view, in the focus indicator's color. What it says is in ``detectedQRCode``; showing that, and opening it, is up to your screen. Codes are read in photo and in video mode, but not during a recording or a self-timer countdown.
+     */
+    func setQRCodeScanning(_ isEnabled: Bool) { cameraManager.setQRCodeScanning(isEnabled) }
+
+    /**
      Set the self-timer: ``captureOutput()`` then counts down before it takes the photo, or before it starts a recording in video mode.
 
      While it counts, ``captureCountdown`` holds the seconds left. Calling ``captureOutput()`` again, ``cancelCaptureCountdown()``, changing the output type or pausing the camera stops the countdown without capturing. ``startRecording()`` is not delayed, so a long-press video starts at once.
@@ -310,6 +317,9 @@ public extension MCameraScreen {
     /// True while focus and exposure are locked after a long press on the preview (AE/AF Lock), for showing a lock label.
     var isFocusExposureLocked: Bool { cameraManager.attributes.isFocusExposureLocked }
     var isFocusExposureControlsEnabled: Bool { cameraManager.attributes.isFocusExposureControlsEnabled }
+    var isQRCodeScanningEnabled: Bool { cameraManager.attributes.isQRCodeScanningEnabled }
+    /// The text of the QR code in view, exactly as it was read, while ``setQRCodeScanning(_:)`` is on; nil without one. It stays for a moment after the code was last seen, so a frame in which it could not be read does not make it flicker. It comes from whoever made the code, so treat it as untrusted.
+    var detectedQRCode: String? { cameraManager.attributes.detectedQRCode }
     var captureTimer: CameraTimer { cameraManager.attributes.captureTimer }
     /// Seconds left before the shutter fires while the self-timer counts down, from the timer's length down to 1; nil otherwise.
     var captureCountdown: Int? { cameraManager.attributes.captureCountdown }
