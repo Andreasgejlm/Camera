@@ -16,15 +16,21 @@ import AVKit
 @MainActor class CameraManagerQRCodeOutput: NSObject {
     private(set) var parent: CameraManager!
     private(set) var output: AVCaptureMetadataOutput?
-    /// The code marked on the preview. Kept out of `attributes`, because its
-    /// corners move at frame rate and would re-render the host each time.
-    private(set) var detectedCode: CameraQRCode?
     let indicator: CameraQRCodeIndicatorView = .init()
 
-    /// How long a code stays after it was last seen; shortened in tests.
+    /// The code read last. Kept out of `attributes`, because its corners move
+    /// at frame rate and would re-render the host each time.
+    private(set) var detectedCode: CameraQRCode?
+    private var motion: CameraQRCodeMotion = .init()
+
+    /// How long what the code says stays after it was last read; shortened in tests.
     var lingerDuration: Duration = .milliseconds(700)
+    /// The marks go sooner: where the code was is soon not where it is.
+    var marksLingerDuration: Duration = .milliseconds(250)
     private var lastSeen: ContinuousClock.Instant = .now
     private var expiryTask: Task<Void, Never>?
+    /// The picture is changing shape (see `suspend`).
+    private(set) var isSuspended: Bool = false
 }
 
 // MARK: Setup
@@ -59,15 +65,34 @@ extension CameraManagerQRCodeOutput {
     func clear() {
         expiryTask?.cancel()
         expiryTask = nil
-        indicator.hide()
-        detectedCode = nil
-        if let parent, parent.attributes.detectedQRCode != nil { parent.attributes.detectedQRCode = nil }
+        forgetCode()
     }
     /// The session is gone; the next setup makes a new output.
     func reset() {
         clear()
         output?.setMetadataObjectsDelegate(nil, queue: nil)
         output = nil
+    }
+    /// Between photo and video the preview shows a blurred picture of itself
+    /// while it changes shape. The marks go at once, before that picture is
+    /// taken, or they would be in it, out of place. What the code says stays,
+    /// so the host's label does not blink if the code is still there after.
+    func suspend() {
+        isSuspended = true
+        motion = .init()
+        indicator.hide(animated: false)
+    }
+    func resume() {
+        isSuspended = false
+        lastSeen = .now
+    }
+}
+private extension CameraManagerQRCodeOutput {
+    func forgetCode(animated: Bool = false) {
+        indicator.hide(animated: animated)
+        motion = .init()
+        detectedCode = nil
+        if let parent, parent.attributes.detectedQRCode != nil { parent.attributes.detectedQRCode = nil }
     }
 }
 
@@ -76,22 +101,25 @@ extension CameraManagerQRCodeOutput: @preconcurrency AVCaptureMetadataOutputObje
     func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject], from connection: AVCaptureConnection) {
         // Callbacks can still be queued when scanning was turned off, the
         // camera was switched or the session was paused.
-        guard parent.canReceiveQRCodes else { return }
+        guard parent.canReceiveQRCodes, let time = metadataObjects.first?.time.seconds else { return }
 
         let codes = metadataObjects.compactMap { object -> CameraQRCode? in
             guard let object = object as? AVMetadataMachineReadableCodeObject, object.type == .qr, let text = object.stringValue, !text.isEmpty else { return nil }
-            return .init(text: text, corners: object.corners.map(parent.convertFramePointToViewPoint))
+            return .init(text: text, corners: object.corners)
         }
-        receive(codes)
+        receive(codes, at: time)
     }
 }
 extension CameraManagerQRCodeOutput {
-    /// Codes with their corners already in the preview's coordinates.
-    func receive(_ codes: [CameraQRCode]) {
-        guard let code = Self.codeToShow(from: codes, current: detectedCode) else { return }
+    /// - Parameter time: When the frame the codes were read in was captured, on the session's clock.
+    func receive(_ codes: [CameraQRCode], at time: TimeInterval) {
+        guard !isSuspended, let code = Self.codeToShow(from: codes, current: detectedCode) else { return }
 
+        if detectedCode?.text != code.text { motion = .init() }
+        motion.add(code.corners, at: time)
+        detectedCode = code
         lastSeen = .now
-        if detectedCode.map({ Self.hasMoved(code, from: $0) }) ?? true { show(code) }
+        if let parent, parent.attributes.detectedQRCode != code.text { parent.attributes.detectedQRCode = code.text }
         if expiryTask == nil { startExpiry() }
     }
     /// Keeps to the code already shown while it is in view, so two codes side
@@ -100,28 +128,32 @@ extension CameraManagerQRCodeOutput {
         if let current, let same = codes.first(where: { $0.text == current.text }) { return same }
         return codes.max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
     }
-    /// Ignores the jitter of a code that lies still, which would otherwise
-    /// redraw its marks for every frame.
-    nonisolated static func hasMoved(_ code: CameraQRCode, from previous: CameraQRCode) -> Bool {
-        guard code.text == previous.text, code.corners.count == previous.corners.count else { return true }
-        return zip(code.corners, previous.corners).contains { abs($0.x - $1.x) > 1.5 || abs($0.y - $1.y) > 1.5 }
+}
+
+// MARK: Draw Marks
+extension CameraManagerQRCodeOutput {
+    /// Called with every frame the preview draws, so the marks move with the
+    /// picture and not only when a code is read.
+    ///
+    /// - Parameter time: When the frame was captured, on the session's clock.
+    func previewDidDrawFrame(capturedAt time: TimeInterval) {
+        guard detectedCode != nil, !isSuspended, parent.canReceiveQRCodes, let cameraView = parent.cameraView else { return }
+        guard lastSeen.duration(to: .now) < marksLingerDuration else { return indicator.hide(animated: true) }
+
+        let corners = motion.corners(at: time).map(parent.convertFramePointToViewPoint)
+        indicator.show(around: corners, in: cameraView, color: parent.cameraMetalView.focusIndicator.tintColor)
     }
 }
 private extension CameraManagerQRCodeOutput {
-    func show(_ code: CameraQRCode) {
-        detectedCode = code
-        guard let parent, let cameraView = parent.cameraView else { return }
-        if parent.attributes.detectedQRCode != code.text { parent.attributes.detectedQRCode = code.text }
-        indicator.show(code, in: cameraView, color: parent.cameraMetalView.focusIndicator.tintColor)
-    }
     func startExpiry() {
         expiryTask = Task { [weak self] in
             while let remaining = self?.timeUntilExpiry, remaining > .zero {
                 do { try await Task.sleep(for: remaining) } catch { return }
             }
             guard !Task.isCancelled else { return }
-            self?.clear()
+            self?.expiryTask = nil
+            self?.forgetCode(animated: true)
         }
     }
-    var timeUntilExpiry: Duration { lingerDuration - lastSeen.duration(to: .now) }
+    var timeUntilExpiry: Duration { isSuspended ? lingerDuration : lingerDuration - lastSeen.duration(to: .now) }
 }

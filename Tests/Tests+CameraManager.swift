@@ -825,7 +825,7 @@ extension CameraManagerTests {
         #expect(cameraManager.attributes.isQRCodeScanningEnabled)
         #expect(qrCodeOutputCount == 1)
 
-        cameraManager.qrCodeOutput.receive([qrCode("a")])
+        cameraManager.qrCodeOutput.receive([qrCode("a")], at: 0)
         cameraManager.setQRCodeScanning(false)
         #expect(cameraManager.attributes.detectedQRCode == nil)
 
@@ -852,14 +852,14 @@ extension CameraManagerTests {
         cameraManager.qrCodeOutput.lingerDuration = .seconds(60)
         try await setupCamera()
 
-        cameraManager.qrCodeOutput.receive([qrCode("a")])
+        cameraManager.qrCodeOutput.receive([qrCode("a")], at: 0)
         cameraManager.pauseSession()
         #expect(cameraManager.attributes.detectedQRCode == nil)
         #expect(cameraManager.canReceiveQRCodes == false)
 
         cameraManager.resumeSession()
         #expect(cameraManager.canReceiveQRCodes)
-        cameraManager.qrCodeOutput.receive([qrCode("a")])
+        cameraManager.qrCodeOutput.receive([qrCode("a")], at: 0)
         try await cameraManager.setCameraPosition(.front)
         #expect(cameraManager.attributes.detectedQRCode == nil)
     }
@@ -867,18 +867,18 @@ extension CameraManagerTests {
         let output = cameraManager.qrCodeOutput
         output.lingerDuration = .milliseconds(500)
 
-        output.receive([qrCode("a")])
+        output.receive([qrCode("a")], at: 0)
         await Task.sleep(seconds: 0.35)
-        output.receive([qrCode("a")])
+        output.receive([qrCode("a")], at: 0)
         // No code in this frame: the last one stays for a moment.
-        output.receive([])
+        output.receive([], at: 0)
         await Task.sleep(seconds: 0.3)
         #expect(output.detectedCode?.text == "a")
         await Task.sleep(seconds: 0.6)
         #expect(output.detectedCode == nil)
 
         // And it is found again afterwards.
-        output.receive([qrCode("a")])
+        output.receive([qrCode("a")], at: 0)
         #expect(output.detectedCode?.text == "a")
     }
     @Test("QR Codes: Keeps To The Code Shown, Else The Largest") func qrCodesChoice() {
@@ -888,10 +888,68 @@ extension CameraManagerTests {
         #expect(CameraManagerQRCodeOutput.codeToShow(from: [large], current: small) == large)
         #expect(CameraManagerQRCodeOutput.codeToShow(from: [], current: small) == nil)
     }
-    @Test("QR Codes: Ignores Jitter") func qrCodesJitter() {
-        #expect(CameraManagerQRCodeOutput.hasMoved(qrCode("a", x: 1), from: qrCode("a")) == false)
-        #expect(CameraManagerQRCodeOutput.hasMoved(qrCode("a", x: 2), from: qrCode("a")))
-        #expect(CameraManagerQRCodeOutput.hasMoved(qrCode("b"), from: qrCode("a")))
+    @Test("QR Codes: Marks Ignore Jitter") func qrCodesJitter() {
+        let corners = qrCode("a").corners
+        #expect(CameraQRCodeIndicatorView.haveMoved(qrCode("a", x: 0.8).corners, from: corners) == false)
+        #expect(CameraQRCodeIndicatorView.haveMoved(qrCode("a", x: 1.2).corners, from: corners))
+    }
+    @Test("QR Codes: Marks Are Moved On To The Frame Drawn") func qrCodesPrediction() {
+        var motion = CameraQRCodeMotion()
+        motion.add(qrCode("a", x: 0.2, size: 0.1).corners, at: 10)
+        // One reading says nothing about speed.
+        #expect(motion.corners(at: 10.05)[0].x == 0.2)
+
+        // 0.3 in 0.1 s; the first speed counts for 0.8 of itself.
+        motion.add(qrCode("a", x: 0.5, size: 0.1).corners, at: 10.1)
+        #expect(abs(motion.corners(at: 10.15)[0].x - (0.5 + 2.4 * 0.05)) < 0.001)
+        #expect(motion.corners(at: 10.15)[0].y == 0)
+        // Never further ahead than that, and never back.
+        #expect(motion.corners(at: 20) == motion.corners(at: 10.1 + CameraQRCodeMotion.maxPrediction))
+        #expect(motion.corners(at: 9)[0].x == 0.5)
+    }
+    @Test("QR Codes: A Code Lying Still, Or Lost For A While, Is Not Moved On") func qrCodesNoPrediction() {
+        var motion = CameraQRCodeMotion()
+        motion.add(qrCode("a", x: 0.5).corners, at: 10)
+        motion.add(qrCode("a", x: 0.501).corners, at: 10.033)
+        #expect(motion.corners(at: 10.1)[0].x == 0.501)
+        motion.add(qrCode("a", x: 0.9).corners, at: 11)
+        #expect(motion.corners(at: 11.05)[0].x == 0.9)
+    }
+    @Test("QR Codes: Changing Between Photo And Video Hides The Marks At Once") func qrCodesSuspended() async throws {
+        cameraManager.attributes.isQRCodeScanningEnabled = true
+        try await setupCamera()
+        let output = cameraManager.qrCodeOutput
+        output.lingerDuration = .milliseconds(200)
+        output.receive([qrCode("a")], at: 0)
+        output.previewDidDrawFrame(capturedAt: 0)
+        #expect(output.indicator.isShown)
+
+        output.suspend()
+        #expect(output.indicator.isShown == false)
+        #expect(output.indicator.alpha == 0)
+        output.receive([qrCode("b")], at: 0)
+        output.previewDidDrawFrame(capturedAt: 0)
+        #expect(output.indicator.isShown == false)
+        // The text waits for the change to end, then goes if the code did.
+        await Task.sleep(seconds: 0.5)
+        #expect(cameraManager.attributes.detectedQRCode == "a")
+        output.resume()
+        await Task.sleep(seconds: 0.5)
+        #expect(cameraManager.attributes.detectedQRCode == nil)
+    }
+    @Test("QR Codes: Marks Go Before The Text") func qrCodesMarksExpire() async throws {
+        cameraManager.attributes.isQRCodeScanningEnabled = true
+        try await setupCamera()
+        let output = cameraManager.qrCodeOutput
+        output.lingerDuration = .seconds(60)
+        output.receive([qrCode("a")], at: 0)
+        output.previewDidDrawFrame(capturedAt: 0)
+        #expect(output.indicator.isShown)
+
+        await Task.sleep(seconds: 0.4)
+        output.previewDidDrawFrame(capturedAt: 0.4)
+        #expect(output.indicator.isShown == false)
+        #expect(cameraManager.attributes.detectedQRCode == "a")
     }
     @Test("QR Codes: Frame Point Is The Touch Point's Inverse") func qrCodesFramePoint() {
         let viewSize = CGSize(width: 300, height: 300), frameSize = CGSize(width: 3000, height: 4000)
@@ -922,7 +980,8 @@ extension CameraManagerTests {
         let indicator = cameraManager.qrCodeOutput.indicator
         #expect(indicator.superview == nil)
 
-        cameraManager.qrCodeOutput.receive([qrCode("a")])
+        cameraManager.qrCodeOutput.receive([qrCode("a")], at: 0)
+        cameraManager.qrCodeOutput.previewDidDrawFrame(capturedAt: 0)
         #expect(indicator.isShown)
         #expect(indicator.superview === cameraManager.cameraView)
         #expect(cameraManager.attributes.detectedQRCode == "a")

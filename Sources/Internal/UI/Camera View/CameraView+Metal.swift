@@ -370,6 +370,7 @@ extension CameraMetalView: @preconcurrency AVCaptureVideoDataOutputSampleBufferD
         let currentFrame = captureCurrentFrame(cvImageBuffer)
         let currentFrameWithFiltersApplied = applyingFiltersToCurrentFrame(currentFrame)
         redrawCameraView(currentFrameWithFiltersApplied)
+        if isPresentingFrames { parent.qrCodeOutput.previewDidDrawFrame(capturedAt: CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds) }
     }
 }
 private extension CameraMetalView {

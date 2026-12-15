@@ -10,6 +10,7 @@ import UIKit
 /// color. They follow the code and lean with it.
 @MainActor final class CameraQRCodeIndicatorView: UIView {
     private let marks: CAShapeLayer = .init()
+    private var corners: [CGPoint] = []
     private(set) var isShown: Bool = false
 
     init() {
@@ -27,44 +28,40 @@ import UIKit
 
 // MARK: Show & Hide
 extension CameraQRCodeIndicatorView {
-    func show(_ code: CameraQRCode, in cameraView: UIView, color: UIColor) {
+    /// Called for every preview frame while a code is in view, so the marks
+    /// are set in place without an animation, which would make them trail.
+    func show(around corners: [CGPoint], in cameraView: UIView, color: UIColor) {
         if superview !== cameraView {
             frame = cameraView.bounds
             autoresizingMask = [.flexibleWidth, .flexibleHeight]
             cameraView.addSubview(self)
         }
-        marks.strokeColor = color.cgColor
-
-        let path = Self.marksPath(around: code.corners)
-        if isShown { slideMarks(to: path) } else { marks.removeAnimation(forKey: Self.slideKey) }
-        // The slide above carries the move; the layer's own animation would fight it.
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        marks.path = path
-        CATransaction.commit()
+        if !isShown || Self.haveMoved(corners, from: self.corners) {
+            self.corners = corners
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            marks.strokeColor = color.cgColor
+            marks.path = Self.marksPath(around: corners)
+            CATransaction.commit()
+        }
 
         guard !isShown else { return }
         isShown = true
-        UIView.animate(withDuration: 0.2, delay: 0, options: .beginFromCurrentState) { self.alpha = 1 }
+        UIView.animate(withDuration: 0.12, delay: 0, options: .beginFromCurrentState) { self.alpha = 1 }
     }
-    func hide() {
-        guard isShown else { return }
+    func hide(animated: Bool) {
         isShown = false
-        UIView.animate(withDuration: 0.2, delay: 0, options: .beginFromCurrentState) { self.alpha = 0 }
+        guard animated else {
+            layer.removeAllAnimations()
+            return alpha = 0
+        }
+        guard alpha > 0 else { return }
+        UIView.animate(withDuration: 0.15, delay: 0, options: .beginFromCurrentState) { self.alpha = 0 }
     }
-}
-private extension CameraQRCodeIndicatorView {
-    static let slideKey = "slide"
-
-    /// Codes are read less often than the preview draws frames; a short slide
-    /// between two readings keeps the marks from stepping.
-    func slideMarks(to path: CGPath) {
-        let slide = CABasicAnimation(keyPath: "path")
-        slide.fromValue = marks.presentation()?.path ?? marks.path
-        slide.toValue = path
-        slide.duration = 0.1
-        slide.timingFunction = .init(name: .linear)
-        marks.add(slide, forKey: Self.slideKey)
+    /// Ignores the jitter of a code that lies still.
+    static func haveMoved(_ corners: [CGPoint], from previous: [CGPoint]) -> Bool {
+        guard corners.count == previous.count else { return true }
+        return zip(corners, previous).contains { abs($0.x - $1.x) > 1 || abs($0.y - $1.y) > 1 }
     }
 }
 

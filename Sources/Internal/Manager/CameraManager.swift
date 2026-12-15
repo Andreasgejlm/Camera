@@ -1484,6 +1484,7 @@ extension CameraManager {
     /// then, not turned off, because that would touch the running session.
     var canReceiveQRCodes: Bool {
         attributes.isQRCodeScanningEnabled && isSessionStartRequested && !isChanging
+            && !isPerformingFormatTransition
             && attributes.captureCountdown == nil && attributes.recordingOrientation == nil
     }
 }
@@ -1630,8 +1631,12 @@ extension CameraManager {
     ) async throws {
         guard !isPerformingFormatTransition else { return }
         isPerformingFormatTransition = true
+        qrCodeOutput.suspend()
 
-        defer { isPerformingFormatTransition = false }
+        defer {
+            isPerformingFormatTransition = false
+            qrCodeOutput.resume()
+        }
 
         // Step 1: Capture current preview
         guard let previewImage = captureCurrentPreview() else {

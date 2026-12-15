@@ -6,7 +6,9 @@
 
 import CoreGraphics
 
-/// A QR code in view: what it says, and its four corners in the preview's coordinates.
+/// A QR code in view: what it says, and its four corners, 0 to 1 in the
+/// sensor's frame. The preview places them anew for every frame it draws (see
+/// `CameraManager.convertFramePointToViewPoint(_:)`).
 struct CameraQRCode: Equatable, Sendable {
     let text: String
     let corners: [CGPoint]
