@@ -21,12 +21,18 @@ import AVKit
     /// The code read last. Kept out of `attributes`, because its corners move
     /// at frame rate and would re-render the host each time.
     private(set) var detectedCode: CameraQRCode?
-    private var motion: CameraQRCodeMotion = .init()
+    /// Where the code is. The session's own idea of that lags and jumps while
+    /// the phone moves, so it is used only where nothing better is known.
+    private var follower: CameraQRCodeFollower = .init()
+    private let reader: CameraQRCodeReader = .init()
+    private var isReading: Bool = false
+    private var lastPlaced: ContinuousClock.Instant?
+    private var firstSeen: ContinuousClock.Instant = .now
 
     /// How long what the code says stays after it was last read; shortened in tests.
     var lingerDuration: Duration = .milliseconds(700)
-    /// The marks go sooner: where the code was is soon not where it is.
-    var marksLingerDuration: Duration = .milliseconds(250)
+    /// The marks go sooner: what is followed may no longer be the code.
+    var marksLingerDuration: Duration = .milliseconds(400)
     private var lastSeen: ContinuousClock.Instant = .now
     private var expiryTask: Task<Void, Never>?
     /// The picture is changing shape (see `suspend`).
@@ -79,7 +85,7 @@ extension CameraManagerQRCodeOutput {
     /// so the host's label does not blink if the code is still there after.
     func suspend() {
         isSuspended = true
-        motion = .init()
+        forgetPlace()
         indicator.hide(animated: false)
     }
     func resume() {
@@ -90,9 +96,14 @@ extension CameraManagerQRCodeOutput {
 private extension CameraManagerQRCodeOutput {
     func forgetCode(animated: Bool = false) {
         indicator.hide(animated: animated)
-        motion = .init()
+        forgetPlace()
         detectedCode = nil
         if let parent, parent.attributes.detectedQRCode != nil { parent.attributes.detectedQRCode = nil }
+    }
+    func forgetPlace() {
+        follower.lose()
+        follower.advance(to: nil)
+        lastPlaced = nil
     }
 }
 
@@ -101,25 +112,31 @@ extension CameraManagerQRCodeOutput: @preconcurrency AVCaptureMetadataOutputObje
     func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput metadataObjects: [AVMetadataObject], from connection: AVCaptureConnection) {
         // Callbacks can still be queued when scanning was turned off, the
         // camera was switched or the session was paused.
-        guard parent.canReceiveQRCodes, let time = metadataObjects.first?.time.seconds else { return }
+        guard parent.canReceiveQRCodes, !metadataObjects.isEmpty else { return }
 
         let codes = metadataObjects.compactMap { object -> CameraQRCode? in
             guard let object = object as? AVMetadataMachineReadableCodeObject, object.type == .qr, let text = object.stringValue, !text.isEmpty else { return nil }
             return .init(text: text, corners: object.corners)
         }
-        receive(codes, at: time)
+        receive(codes)
     }
 }
 extension CameraManagerQRCodeOutput {
-    /// - Parameter time: When the frame the codes were read in was captured, on the session's clock.
-    func receive(_ codes: [CameraQRCode], at time: TimeInterval) {
+    func receive(_ codes: [CameraQRCode]) {
         guard !isSuspended, let code = Self.codeToShow(from: codes, current: detectedCode) else { return }
 
-        if detectedCode?.text != code.text { motion = .init() }
-        motion.add(code.corners, at: time)
+        if detectedCode?.text != code.text {
+            forgetPlace()
+            firstSeen = .now
+        }
         detectedCode = code
-        lastSeen = .now
+        noteSeen()
         if let parent, parent.attributes.detectedQRCode != code.text { parent.attributes.detectedQRCode = code.text }
+        // The reader can't make out every code the session can.
+        if (lastPlaced ?? firstSeen).duration(to: .now) > .milliseconds(300) { follower.place(code.corners, at: follower.moment) }
+    }
+    private func noteSeen() {
+        lastSeen = .now
         if expiryTask == nil { startExpiry() }
     }
     /// Keeps to the code already shown while it is in view, so two codes side
@@ -132,19 +149,43 @@ extension CameraManagerQRCodeOutput {
 
 // MARK: Draw Marks
 extension CameraManagerQRCodeOutput {
+    /// A code is in view, so its marks move with the preview's frames.
+    var isMarking: Bool { detectedCode != nil && !isSuspended }
+
     /// Called with every frame the preview draws, so the marks move with the
     /// picture and not only when a code is read.
-    ///
-    /// - Parameter time: When the frame was captured, on the session's clock.
-    func previewDidDrawFrame(capturedAt time: TimeInterval) {
-        guard detectedCode != nil, !isSuspended, parent.canReceiveQRCodes, let cameraView = parent.cameraView else { return }
-        guard lastSeen.duration(to: .now) < marksLingerDuration else { return indicator.hide(animated: true) }
+    func previewDidDrawFrame(_ frame: CVPixelBuffer) {
+        guard let code = detectedCode, isMarking, parent.canReceiveQRCodes, let cameraView = parent.cameraView else { return }
 
-        let corners = motion.corners(at: time).map(parent.convertFramePointToViewPoint)
-        indicator.show(around: corners, in: cameraView, color: parent.cameraMetalView.focusIndicator.tintColor)
+        follower.advance(to: CameraLumaPyramid(frame))
+        read(frame, for: code)
+
+        guard lastSeen.duration(to: .now) < marksLingerDuration, let corners = follower.corners else { return indicator.hide(animated: true) }
+        indicator.show(around: corners.map(parent.convertFramePointToViewPoint), in: cameraView, color: parent.cameraMetalView.focusIndicator.tintColor)
     }
 }
 private extension CameraManagerQRCodeOutput {
+    /// Reads the frame unless an earlier one is still being read.
+    func read(_ frame: CVPixelBuffer, for code: CameraQRCode) {
+        guard !isReading else { return }
+        isReading = true
+
+        let moment = follower.moment
+        // Around the code where its place is known, which is several times faster.
+        let region = follower.corners.map {
+            let bounds = CameraQRCode(text: "", corners: $0).bounds
+            return bounds.insetBy(dx: -bounds.width * 0.6, dy: -bounds.height * 0.6).intersection(.init(x: 0, y: 0, width: 1, height: 1))
+        }
+        let frame = CameraQRCodeReader.Frame(buffer: frame)
+        Task {
+            let codes = await reader.read(frame, in: region)
+            isReading = false
+            guard !isSuspended, detectedCode?.text == code.text, let same = codes.first(where: { $0.text == code.text }) else { return }
+            follower.place(same.corners, at: moment)
+            lastPlaced = .now
+            noteSeen()
+        }
+    }
     func startExpiry() {
         expiryTask = Task { [weak self] in
             while let remaining = self?.timeUntilExpiry, remaining > .zero {

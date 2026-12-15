@@ -61,7 +61,7 @@ extension CameraQRCodeIndicatorView {
     /// Ignores the jitter of a code that lies still.
     static func haveMoved(_ corners: [CGPoint], from previous: [CGPoint]) -> Bool {
         guard corners.count == previous.count else { return true }
-        return zip(corners, previous).contains { abs($0.x - $1.x) > 1 || abs($0.y - $1.y) > 1 }
+        return zip(corners, previous).contains { abs($0.x - $1.x) > 0.3 || abs($0.y - $1.y) > 0.3 }
     }
 }
 
