@@ -25,6 +25,7 @@ import AVKit
     // MARK: Output
     private(set) var photoOutput: CameraManagerPhotoOutput = .init()
     private(set) var videoOutput: CameraManagerVideoOutput = .init()
+    private(set) var qrCodeOutput: CameraManagerQRCodeOutput = .init()
 
     // MARK: UI Elements
     private(set) var cameraView: UIView!
@@ -157,6 +158,8 @@ extension CameraManager {
         try setupDeviceOutput()
         setRecordingAudioConnectionEnabled(false)
         try setupFrameRecorder()
+        // Without it the camera works as before, only without codes.
+        try? qrCodeOutput.setup(parent: self)
         notificationCenterManager.setup(parent: self)
         motionManager.setup(parent: self)
         try cameraMetalView.setup(parent: self)
@@ -766,6 +769,7 @@ extension CameraManager {
         captureSession = captureSession.stopRunningAndReturnNewInstance()
         motionManager.reset()
         videoOutput.reset()
+        qrCodeOutput.reset()
         notificationCenterManager.reset()
         macroStateObserver.stop()
         attributes.isMacroMode = false
@@ -839,6 +843,7 @@ private extension CameraManager {
     func stopCaptureSession() {
         attributes.lightMode = .off
         videoOutput.reset()
+        qrCodeOutput.clear()
         motionManager.reset()
         cameraMetalView.showPauseCover(concealingLastFrame: pauseReasons.contains(.host))
 
@@ -1127,6 +1132,7 @@ extension CameraManager {
         guard position != attributes.cameraPosition, !isChanging else { return }
 
         traceRecordingAudio("camera flip start")
+        qrCodeOutput.clear()
         await cameraMetalView.beginCameraFlipAnimation()
         // The outgoing camera keeps its settings for when it comes back.
         returnDeviceToContinuousFocusAndExposure()
@@ -1167,6 +1173,7 @@ private extension CameraManager {
     func changeCameraInput(_ position: CameraPosition) throws {
         if let input = getCameraInput() { captureSession.remove(input: input) }
         try captureSession.add(input: getCameraInput(position))
+        qrCodeOutput.updateScannedTypes()
     }
     func updateMacroObservation(position: CameraPosition, device: (any CaptureDevice)?) {
         // Setup macro observer for back camera, stop for front camera
@@ -1470,6 +1477,15 @@ extension CameraManager {
 }
 extension CameraManager {
     var isChanging: Bool { cameraMetalView.isAnimating }
+    /// The inputs and outputs are attached.
+    var isSessionBuilt: Bool { setupState == .ready }
+    /// Scanning is on, and the preview shows the live picture the codes are
+    /// read from. A countdown or a recording is left alone; codes are ignored
+    /// then, not turned off, because that would touch the running session.
+    var canReceiveQRCodes: Bool {
+        attributes.isQRCodeScanningEnabled && isSessionStartRequested && !isChanging
+            && attributes.captureCountdown == nil && attributes.recordingOrientation == nil
+    }
 }
 
 // MARK: Methods

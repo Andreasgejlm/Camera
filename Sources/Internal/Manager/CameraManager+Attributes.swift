@@ -49,6 +49,10 @@ struct CameraManagerAttributes {
     /// Whether long-press to lock focus and exposure, and dragging the exposure
     /// sun next to the focus square, are available.
     var isFocusExposureControlsEnabled: Bool = true
+    /// Whether QR codes in view are read (see `CameraManagerQRCodeOutput`).
+    var isQRCodeScanningEnabled: Bool = false
+    /// What the QR code in view says. Nil without one.
+    var detectedQRCode: String? = nil
     var captureTimer: CameraTimer = .off
     /// Seconds left before the shutter fires, while a self-timer counts down.
     var captureCountdown: Int? = nil

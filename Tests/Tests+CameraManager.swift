@@ -11,6 +11,7 @@
 
 import Testing
 import SwiftUI
+import AVKit
 @testable import MijickCamera
 
 @MainActor @Suite("Camera Manager Tests") struct CameraManagerTests {
@@ -802,6 +803,157 @@ extension CameraManagerTests {
         #expect(currentDevice.activeVideoMinFrameDuration.timescale == Int32(currentDevice.maxFrameRate!))
         #expect(currentDevice.activeVideoMaxFrameDuration.timescale == Int32(currentDevice.maxFrameRate!))
         #expect(cameraManager.attributes.frameRate == Int32(currentDevice.maxFrameRate!))
+    }
+}
+
+// MARK: QR Codes
+extension CameraManagerTests {
+    @Test("QR Codes: Off Leaves The Session As It Was") func qrCodesOff() async throws {
+        try await setupCamera()
+        #expect(cameraManager.qrCodeOutput.output == nil)
+        #expect(qrCodeOutputCount == 0)
+    }
+    @Test("QR Codes: On From The Start") func qrCodesOnFromTheStart() async throws {
+        cameraManager.attributes.isQRCodeScanningEnabled = true
+        try await setupCamera()
+        #expect(qrCodeOutputCount == 1)
+    }
+    @Test("QR Codes: Turned On And Off Later") func qrCodesTurnedOnLater() async throws {
+        try await setupCamera()
+
+        cameraManager.setQRCodeScanning(true)
+        #expect(cameraManager.attributes.isQRCodeScanningEnabled)
+        #expect(qrCodeOutputCount == 1)
+
+        cameraManager.qrCodeOutput.receive([qrCode("a")])
+        cameraManager.setQRCodeScanning(false)
+        #expect(cameraManager.attributes.detectedQRCode == nil)
+
+        // The output stays and is used again.
+        cameraManager.setQRCodeScanning(true)
+        #expect(qrCodeOutputCount == 1)
+    }
+    @Test("QR Codes: Turned On Before Setup") func qrCodesTurnedOnBeforeSetup() async throws {
+        cameraManager.setQRCodeScanning(true)
+        #expect(cameraManager.captureSession.outputs.isEmpty)
+        try await setupCamera()
+        #expect(qrCodeOutputCount == 1)
+    }
+    @Test("QR Codes: Cancel And Set Up Again") func qrCodesAfterCancel() async throws {
+        cameraManager.attributes.isQRCodeScanningEnabled = true
+        try await setupCamera()
+        cameraManager.cancel()
+        #expect(cameraManager.qrCodeOutput.output == nil)
+        try await setupCamera()
+        #expect(qrCodeOutputCount == 1)
+    }
+    @Test("QR Codes: A Pause Or A Flip Clears The Code") func qrCodesClearedByPauseAndFlip() async throws {
+        cameraManager.attributes.isQRCodeScanningEnabled = true
+        cameraManager.qrCodeOutput.lingerDuration = .seconds(60)
+        try await setupCamera()
+
+        cameraManager.qrCodeOutput.receive([qrCode("a")])
+        cameraManager.pauseSession()
+        #expect(cameraManager.attributes.detectedQRCode == nil)
+        #expect(cameraManager.canReceiveQRCodes == false)
+
+        cameraManager.resumeSession()
+        #expect(cameraManager.canReceiveQRCodes)
+        cameraManager.qrCodeOutput.receive([qrCode("a")])
+        try await cameraManager.setCameraPosition(.front)
+        #expect(cameraManager.attributes.detectedQRCode == nil)
+    }
+    @Test("QR Codes: Stays While Seen, Then Goes") func qrCodesExpire() async throws {
+        let output = cameraManager.qrCodeOutput
+        output.lingerDuration = .milliseconds(500)
+
+        output.receive([qrCode("a")])
+        await Task.sleep(seconds: 0.35)
+        output.receive([qrCode("a")])
+        // No code in this frame: the last one stays for a moment.
+        output.receive([])
+        await Task.sleep(seconds: 0.3)
+        #expect(output.detectedCode?.text == "a")
+        await Task.sleep(seconds: 0.6)
+        #expect(output.detectedCode == nil)
+
+        // And it is found again afterwards.
+        output.receive([qrCode("a")])
+        #expect(output.detectedCode?.text == "a")
+    }
+    @Test("QR Codes: Keeps To The Code Shown, Else The Largest") func qrCodesChoice() {
+        let small = qrCode("small", size: 10), large = qrCode("large", size: 50)
+        #expect(CameraManagerQRCodeOutput.codeToShow(from: [small, large], current: nil) == large)
+        #expect(CameraManagerQRCodeOutput.codeToShow(from: [large, small], current: small) == small)
+        #expect(CameraManagerQRCodeOutput.codeToShow(from: [large], current: small) == large)
+        #expect(CameraManagerQRCodeOutput.codeToShow(from: [], current: small) == nil)
+    }
+    @Test("QR Codes: Ignores Jitter") func qrCodesJitter() {
+        #expect(CameraManagerQRCodeOutput.hasMoved(qrCode("a", x: 1), from: qrCode("a")) == false)
+        #expect(CameraManagerQRCodeOutput.hasMoved(qrCode("a", x: 2), from: qrCode("a")))
+        #expect(CameraManagerQRCodeOutput.hasMoved(qrCode("b"), from: qrCode("a")))
+    }
+    @Test("QR Codes: Frame Point Is The Touch Point's Inverse") func qrCodesFramePoint() {
+        let viewSize = CGSize(width: 300, height: 300), frameSize = CGSize(width: 3000, height: 4000)
+        for touch in [CGPoint(x: 150, y: 150), .init(x: 20, y: 250), .init(x: 300, y: 0)] {
+            let device = CameraManager.focusPoint(for: touch, viewSize: viewSize, frameSize: frameSize)
+            let back = CameraManager.viewPoint(for: device, orientation: .right, viewSize: viewSize, frameSize: frameSize)
+            #expect(abs(back.x - touch.x) < 0.001 && abs(back.y - touch.y) < 0.001)
+        }
+    }
+    /// The same turn Core Image makes when the preview draws the frame.
+    @Test("QR Codes: Frame Point Follows The Preview's Orientation", arguments: [CGImagePropertyOrientation.up, .upMirrored, .down, .downMirrored, .left, .leftMirrored, .right, .rightMirrored])
+    func qrCodesFramePointOrientation(_ orientation: CGImagePropertyOrientation) {
+        let sensor = CGSize(width: 400, height: 300), point = CGPoint(x: 0.1, y: 0.3)
+        let frame = CIImage(color: .red).cropped(to: .init(origin: .zero, size: sensor))
+        let shownSize = frame.oriented(orientation).extent.size
+        // Core Image counts from the bottom left.
+        let expected = CGPoint(x: point.x * sensor.width, y: (1 - point.y) * sensor.height)
+            .applying(frame.orientationTransform(for: orientation))
+
+        let shown = CameraManager.viewPoint(for: point, orientation: orientation, viewSize: shownSize, frameSize: shownSize)
+        #expect(abs(shown.x - expected.x) < 0.001)
+        #expect(abs(shown.y - (shownSize.height - expected.y)) < 0.001)
+    }
+    @Test("QR Codes: Marked On The Preview While In View") func qrCodesMarked() async throws {
+        cameraManager.attributes.isQRCodeScanningEnabled = true
+        cameraManager.qrCodeOutput.lingerDuration = .seconds(60)
+        try await setupCamera()
+        let indicator = cameraManager.qrCodeOutput.indicator
+        #expect(indicator.superview == nil)
+
+        cameraManager.qrCodeOutput.receive([qrCode("a")])
+        #expect(indicator.isShown)
+        #expect(indicator.superview === cameraManager.cameraView)
+        #expect(cameraManager.attributes.detectedQRCode == "a")
+        #expect(indicator.isUserInteractionEnabled == false)
+
+        cameraManager.setQRCodeScanning(false)
+        #expect(indicator.isShown == false)
+    }
+    @Test("QR Codes: Marks Stand Outside The Code") func qrCodesMarksPath() {
+        let path = CameraQRCodeIndicatorView.marksPath(around: qrCode("a", x: 50, size: 100).corners)
+        #expect(path.boundingBox.contains(.init(x: 50, y: 0, width: 100, height: 100)))
+        #expect(CameraQRCodeIndicatorView.marksPath(around: [.zero, .zero]).isEmpty)
+    }
+    @Test("QR Codes: Not During A Countdown Or A Recording") func qrCodesNotWhileCapturing() async throws {
+        cameraManager.attributes.isQRCodeScanningEnabled = true
+        try await setupCamera()
+        #expect(cameraManager.canReceiveQRCodes)
+
+        cameraManager.attributes.captureCountdown = 3
+        #expect(cameraManager.canReceiveQRCodes == false)
+        cameraManager.attributes.captureCountdown = nil
+        cameraManager.attributes.recordingOrientation = .portrait
+        #expect(cameraManager.canReceiveQRCodes == false)
+    }
+    @Test("QR Codes: Bounds") func qrCodesBounds() {
+        #expect(qrCode("a", x: 5, size: 20).bounds == .init(x: 5, y: 0, width: 20, height: 20))
+        #expect(CameraQRCode(text: "a", corners: []).bounds.isNull)
+    }
+    private var qrCodeOutputCount: Int { cameraManager.captureSession.outputs.count { $0 is AVCaptureMetadataOutput } }
+    private func qrCode(_ text: String, x: CGFloat = 0, size: CGFloat = 100) -> CameraQRCode {
+        .init(text: text, corners: [.init(x: x, y: 0), .init(x: x, y: size), .init(x: x + size, y: size), .init(x: x + size, y: 0)])
     }
 }
 

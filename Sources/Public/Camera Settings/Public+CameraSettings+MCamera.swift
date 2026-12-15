@@ -296,6 +296,11 @@ public extension MCamera {
     func setFocusExposureControlsEnabled(_ isEnabled: Bool) -> Self { manager.attributes.isFocusExposureControlsEnabled = isEnabled; return self }
 
     /**
+     Sets whether the camera reads QR codes from the start. Off by default. See ``MCameraScreen/setQRCodeScanning(_:)``.
+     */
+    func setQRCodeScanning(_ isEnabled: Bool) -> Self { manager.attributes.isQRCodeScanningEnabled = isEnabled; return self }
+
+    /**
      Sets the initial self-timer. Defaults to `.off`. See ``MCameraScreen/setCaptureTimer(_:)``.
      */
     func setCaptureTimer(_ timer: CameraTimer) -> Self { manager.attributes.captureTimer = timer; return self }
